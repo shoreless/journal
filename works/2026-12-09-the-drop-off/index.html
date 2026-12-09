@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#03152a">
+  <meta name="description" content="Off the edge of a reef and down the wall into deep water, to what is at the bottom.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Cdefs%3E%3ClinearGradient id=%27g%27 x2=%270%27 y2=%271%27%3E%3Cstop offset=%270%27 stop-color=%27%233db6c9%27/%3E%3Cstop offset=%271%27 stop-color=%27%23000%27/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width=%2732%27 height=%2732%27 rx=%277%27 fill=%27url(%23g)%27/%3E%3Cpath d=%27M0 9h14q2 0 2 3v20H0z%27 fill=%27%23c9bb94%27 opacity=%27.8%27/%3E%3C/svg%3E">
+  <title>The Drop-off</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="importmap">{"imports":{"three":"./vendor/three.module.min.js"}}</script>
+</head>
+<body data-state="intro">
+  <canvas id="view" aria-label="First person, underwater. A reef ends in a wall that drops into deep water. Drag to look, hold to swim. Past the edge you sink."></canvas>
+  <div id="vignette"></div>
+  <div id="grain"></div>
+  <div id="fade"></div>
+
+  <section id="intro">
+    <h1>The Drop-off</h1>
+    <p>The reef ends in a wall. The wall goes down further than the light does.</p>
+    <button id="begin">go over</button>
+    <p class="keys">drag to look &nbsp;·&nbsp; hold to swim &nbsp;·&nbsp; past the edge, you sink</p>
+  </section>
+
+  <p id="line" aria-live="polite"></p>
+  <p id="hint">drag to look · hold to swim · F for the lamp</p>
+  <span id="depth" aria-label="depth">6 m</span>
+  <button id="lamp" aria-pressed="false">lamp off</button>
+  <button id="sound" aria-pressed="false">sound off</button>
+
+  <section id="end">
+    <p class="first">I am going in.</p>
+    <p id="endline"></p>
+    <button id="again">back to the reef</button>
+  </section>
+
+  <p id="nogl">This one needs WebGL, and this browser will not give it any.</p>
+  <script type="module" src="./main.js"></script>
+</body>
+</html>
