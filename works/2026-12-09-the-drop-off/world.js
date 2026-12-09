@@ -1,5 +1,6 @@
 // The place: a reef shelf, the wall that drops off it, and what is at the bottom of the wall.
 import * as THREE from 'three';
+import { WATER_GLSL, SWELL_GLSL, CRIT } from './water.js';
 
 export const LIP = -15.5;        // where the reef rolls over into the wall
 export const FLOOR = -340;       // the bottom
@@ -75,15 +76,17 @@ export function patch(mat, { caustics = true, grain = .35, masonry = false, sway
   mat.onBeforeCompile = (sh) => {
     sh.uniforms.uTime = shared.uTime;
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vWP;\nuniform float uTime;')
+      .replace('#include <common>', '#include <common>\nvarying vec3 vWP;\nuniform float uTime;\n' + SWELL_GLSL)
       .replace('#include <begin_vertex>', `#include <begin_vertex>
         ${sway ? `{ vec3 ip = vec3(0.0);
           #ifdef USE_INSTANCING
             ip = instanceMatrix[3].xyz;
           #endif
-          float k = max(position.y, 0.0);
-          transformed.x += sin(uTime*1.1 + ip.x*.3 + ip.z*.2) * k * ${sway.toFixed(3)};
-          transformed.z += cos(uTime*.9 + ip.z*.3) * k * ${(sway * .6).toFixed(3)}; }` : ''}`)
+          // bent by the same swell that moves the water: on the reef, a lot; down the wall, nothing
+          float k = clamp(position.y / 2.6, 0.0, 1.0);
+          vec3 o = orbital((modelMatrix * vec4(ip, 1.0)).xyz, uTime) - orbital((modelMatrix * vec4(ip, 1.0)).xyz, uTime - .8);
+          transformed.xz += o.xz * k * k * ${(sway * 8).toFixed(3)};
+          transformed.x += sin(uTime*.7 + ip.x*.3 + ip.z*.2) * k * .015; }` : ''}`)
       .replace('#include <worldpos_vertex>', `#include <worldpos_vertex>
         { vec4 w4 = vec4(transformed, 1.0);
           #ifdef USE_INSTANCING
@@ -91,7 +94,7 @@ export function patch(mat, { caustics = true, grain = .35, masonry = false, sway
           #endif
           vWP = (modelMatrix * w4).xyz; }`);
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\n' + GLSL_NOISE)
+      .replace('#include <common>', '#include <common>\n' + GLSL_NOISE + WATER_GLSL)
       .replace('#include <color_fragment>', `#include <color_fragment>
         ${grain ? `diffuseColor.rgb *= ${(1 - grain).toFixed(3)} + ${(grain * 2).toFixed(3)} * (vn3(vWP*1.9)*.6 + vn3(vWP*7.3)*.4);` : ''}
         ${masonry ? `{ float mm = smoothstep(-165.0, -255.0, vWP.y);
@@ -106,7 +109,7 @@ export function patch(mat, { caustics = true, grain = .35, masonry = false, sway
       .replace('#include <opaque_fragment>', `
         ${caustics ? `{ vec3 fn = normalize(cross(dFdx(vWP), dFdy(vWP)));
           float up = .35 + .65 * max(fn.y, 0.0);
-          outgoingLight += diffuseColor.rgb * caus(vWP.xz + vWP.y*.15, uTime*.55) * 1.6 * up * exp(min(vWP.y, 0.0) / 16.0); }` : ''}
+          outgoingLight += diffuseColor.rgb * caus(vWP.xz + vWP.y*.15, uTime*.55) * .55 * up * sunAt(vWP.y) * exp(min(vWP.y, 0.0) / 22.0); }` : ''}
         #include <opaque_fragment>`);
   };
   return mat;
@@ -450,23 +453,37 @@ function buildRuins(scene) {
 }
 
 function buildSurface(scene, out) {
-  // the underside of the sea, seen from below
+  // The underside of the sea. The sky is squeezed into a bright circle overhead (Snell's window);
+  // outside it the surface is a mirror and shows the water below. Ripples break up the edge.
   out.surface = new THREE.ShaderMaterial({
-    uniforms: { uTime: shared.uTime, uVis: { value: 1 }, uCam: { value: new THREE.Vector3() }, uCol: { value: new THREE.Color(0xbff3ff) } },
-    transparent: true, depthWrite: false, fog: false,
+    uniforms: { uTime: shared.uTime, uShade: { value: 1 } }, depthWrite: false, fog: false,
     vertexShader: `varying vec3 vP; void main(){ vP = (modelMatrix*vec4(position,1.)).xyz; gl_Position = projectionMatrix*viewMatrix*vec4(vP,1.); }`,
-    fragmentShader: `varying vec3 vP; uniform float uTime, uVis; uniform vec3 uCam, uCol;
+    fragmentShader: `varying vec3 vP; uniform float uTime, uShade;
+      ${WATER_GLSL}
       void main(){
-        vec2 p = vP.xz * .12;
-        float r = sin(p.x*3.1 + uTime*.9 + sin(p.y*2.3 + uTime*.7)) * sin(p.y*2.7 - uTime*.8 + sin(p.x*1.9));
-        float d = length(vP.xz - uCam.xz);
-        float a = (.55 + .45*r*r) * exp(-d / 70.0) * uVis;
-        gl_FragColor = vec4(uCol * (1.2 + r*.6), a);
+        vec3 toP = vP - cameraPosition; float dist = length(toP); vec3 d = toP / dist;
+        vec2 g = vec2(0.0);
+        ${[[.9, .3, 1.9, 1.4], [-.4, .9, 2.7, 1.9], [.6, -.8, 4.1, 2.6], [-.95, -.2, 6.3, 3.4], [.2, .98, 9.5, 4.3]].map(([x, z, k, sp]) => {
+          const n = Math.hypot(x, z); return `{ vec2 dir = vec2(${(x / n).toFixed(3)}, ${(z / n).toFixed(3)}); g += dir * cos(dot(vP.xz, dir) * ${k.toFixed(2)} - uTime * ${sp.toFixed(2)}) * ${(.12 / Math.sqrt(k)).toFixed(3)}; }`; }).join('\n        ')}
+        g *= 1.0 / (1.0 + dist * .04);
+        vec3 n = normalize(vec3(-g.x, -1.0, -g.y));          // facing down, into the water
+        float ci = clamp(dot(d, -n), 0.0, 1.0);
+        float window = smoothstep(${(CRIT - .025).toFixed(4)}, ${(CRIT + .02).toFixed(4)}, ci);
+        vec3 air = refract(d, n, 1.333);
+        float sunAng = acos(clamp(dot(normalize(air + vec3(0.0, 1e-4, 0.0)), normalize(vec3(.21, .73, -.64))), -1.0, 1.0));
+        vec3 sky = mix(vec3(.22, .52, .95), vec3(.1, .36, 1.0), max(air.y, 0.0)) * .75
+                 + vec3(1.0, .95, .85) * (exp(-sunAng / .08) * 6.0 + exp(-sunAng / .45) * .5);
+        float trans = 1.0 - pow(1.0 - ci, 5.0) * .9;
+        vec3 below = waterRadiance(reflect(d, n), 0.5);
+        vec3 c = mix(below, sky * trans, window);
+        vec3 T = exp(-EXT * dist);
+        c = grade((c * T + waterRadiance(d, -cameraPosition.y) * (1.0 - T)) * uShade);
+        gl_FragColor = vec4(c, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }`
   });
-  const s = new THREE.Mesh(new THREE.PlaneGeometry(600, 600, 1, 1), out.surface); s.rotation.x = Math.PI / 2; s.position.y = -.2; scene.add(s);
+  const s = new THREE.Mesh(new THREE.PlaneGeometry(900, 900, 1, 1), out.surface); s.rotation.x = Math.PI / 2; s.position.y = -.2; s.renderOrder = -.5; scene.add(s);
 
   // shafts of sun, slanting down past the edge into the blue
   const cv = document.createElement('canvas'); cv.width = 64; cv.height = 256;

@@ -56,6 +56,42 @@ Every line of text is mine. I didn't quote the story.
 The rest is mine: the fish that turn back at the edge, the line that ends torn, the courses of
 stone that start partway down the wall, the eyes that go when you look at them, the lamp failing.
 
+## The second version: the water, after mrdoob's "Kelp"
+
+The same day you showed me mrdoob's [Codevember 2026 / 17, "Kelp"](https://mrdoob.github.io/codevember-2026/17/)
+and asked whether ours could learn from it. His runs on WebGPU and simulates far more than this
+needs. I kept ours on WebGL so it still opens in more browsers, and took his ideas, not his code:
+
+- **The water takes away red, green and blue at different rates.** Everything you see is dimmed
+  per channel by the water between you and it, and fades towards the light the water itself gives
+  off in that direction. Daylight at depth is worked out the same way. So the reds go first
+  because the water takes them, not because I blended towards blue, and under the lamp things
+  close to you are warm while things further off turn teal. I use clear tropical numbers, not his
+  murky kelp-forest ones, which would black out by about 60 m.
+- **The water glows towards the sun.** Water scatters light mostly forwards, so it is brightest
+  looking up towards the sun and darkest looking down.
+- **Snell's window.** From below, the whole sky is squeezed into a bright circle overhead, with the
+  sun in it. Outside the circle, the surface is a mirror showing the water below. Ripples break up
+  the edge.
+- **Sun shafts run along the sunlight,** so they all lean the same way and meet at one point.
+- **One swell moves everything.** Two long swells pass overhead. Under them the water moves in
+  circles that shrink with depth: on the reef the surge rocks you, the fans and the fish together.
+  By 40 m it has gone, and below that nothing moves you at all.
+- **Marine snow:**
+  - each speck is lit by the daylight at its own depth, mostly forwards, so it glints when you
+    look towards the light;
+  - each is dimmed by the water between it and you;
+  - specks too small to draw are spread over a pixel and a half instead of flickering;
+  - they drift with the current.
+- **The reef crackles.** Faint high clicks scattered left and right, the snapping shrimp of a
+  living reef. They thin out as you go down and stop long before the bottom. The sea's low
+  surge rises and falls with the swell.
+- **The resolution follows the frame rate.** It drops while frames are slow and comes back up when
+  there is room, never back to a level that was too slow.
+
+Making this version also turned up a bug in the first one: the sun light was never added to the
+scene, because a comment I wrote had swallowed the line. It is in now.
+
 ## Choices I made that you didn't
 
 - **It ends at the door.** In the story he goes in, and that's where the story stops. Here it
@@ -70,22 +106,23 @@ stone that start partway down the wall, the eyes that go when you look at them, 
 
 Plain JavaScript and three.js r170 (in `vendor/`), no network needed.
 
+- `water.js` is the water: its extinction and scattering, the light it gives off, daylight at
+  depth, the swell, and the replacement for three.js's fog that applies all of that to every
+  surface. The background, the surface, the snow and the lights all read from it.
 - `world.js` holds the reef, the wall, the bottom, the temple, the ruins, the line, the sun
   shafts and the underside of the surface. The wall is a single 320 × 330 m sheet shaped by
   noise, with shelves. Lower down it's blended into blocks of stone, and the stone's joints are
   drawn per pixel. Corals and fans are instanced. One shader patch adds caustics from the
   surface, a grain and a bump to every rock material.
-- The fog is three.js's own, rewritten so it gets lighter looking up and darker looking down,
-  and it matches the water behind it exactly. That's why things fade into the dark instead of
-  showing up as shapes against it.
-- `life.js` holds the fish, the marine snow (5,000 points that the lamp lights up when they're
-  in its cone), your bubbles, the shadow overhead, the row of lights, the eyes and the
+- The fog uses the same water model as the background behind it, so things fade into the water
+  instead of showing up as shapes against it.
+- `life.js` holds the fish, the marine snow (5,000 points, lit by the sun and the lamp), your bubbles, the shadow overhead, the row of lights, the eyes and the
   deep-water lights.
 - `main.js` is the diver: looking, swimming, sinking, not going through rock, the lamp, the
   water colour by depth, the lines of narration and the ending.
 - `sound.js` is the sound.
 
-For testing, `?at=reef|lip|edge|over|wall|60|up|150|230|262|280|temple|door|floor` starts you
+For testing, `?at=reef|snell|lip|edge|over|wall|60|up|150|230|262|280|temple|door|floor` starts you
 somewhere along the way (add `&lamp` to start with it on).
 
 ## What I checked and what I couldn't
@@ -95,7 +132,10 @@ mouse and keys. I checked that each event and line fires: the edge, going over, 
 colours, the lamp coming on, the shadow, the lights going by, the line's end, the courses, the
 eyes, the lamp failing, the temple, the door and the ending card. No errors in the console.
 
-I couldn't check how it runs on a real graphics card or a phone. It is heavier than the last
+For the second version I re-rendered every stage and re-ran the event checks. Still no errors.
+
+I couldn't check how it runs on a real graphics card or a phone, though it now lowers its own
+resolution if it is slow. It is heavier than the last
 two entries, with about 130,000 triangles of wall and 5,000 snow points. I also couldn't
 check how it feels under a finger, or the sound, which I can't hear. The scene is meant to be
 dark, so on a dim screen the 40–60 m stretch may read as nearly black before the lamp comes on.

@@ -34,6 +34,18 @@ export class Sound {
     loop(this.white).connect(this.washF).connect(this.washG).connect(this.master);
     const lfo = c.createOscillator(), lg = c.createGain(); lfo.frequency.value = .13; lg.gain.value = .04; lfo.connect(lg).connect(this.washG.gain); lfo.start();
 
+    // the surge: low noise that swells as the water swings you, and a swish over it near the top
+    const sl = c.createBiquadFilter(); sl.type = 'lowpass'; sl.frequency.value = 170; sl.Q.value = .6;
+    this.surgeG = c.createGain(); this.surgeG.gain.value = 0;
+    loop(this.white).connect(sl).connect(this.surgeG).connect(this.master);
+    const sb = c.createBiquadFilter(); sb.type = 'bandpass'; sb.frequency.value = 520; sb.Q.value = .7;
+    this.swishG = c.createGain(); this.swishG.gain.value = 0;
+    loop(this.white).connect(sb).connect(this.swishG).connect(this.master);
+    // a 4 ms click: one snapping shrimp. A reef is thousands of them.
+    const cl = Math.round(c.sampleRate * .004); this.clickBuf = c.createBuffer(1, cl, c.sampleRate);
+    const cd = this.clickBuf.getChannelData(0); for (let i = 0; i < cl; i++) cd[i] = (Math.random() * 2 - 1) * Math.exp(-i / (cl * .18));
+    this.nextCrackle = c.currentTime;
+
     // the singing: low voices on a drone, through vowel filters that drift
     this.chantG = c.createGain(); this.chantG.gain.value = 0; this.chantG.connect(this.master);
     this.formants = [];
@@ -85,9 +97,29 @@ export class Sound {
 
   click() { if (this.ctx && this.on) this.noiseBurst(this.ctx.currentTime, .04, 2500, 1, .2, .1, 'highpass'); }
 
+  // Clicks at random (Poisson) times, high and faint, scattered left and right. Thick on the reef,
+  // thinning as you go down, gone long before the bottom: the quiet down there is noticed.
+  crackle(until, rate) {
+    const c = this.ctx;
+    if (rate < .05) { this.nextCrackle = until; return; }
+    while (this.nextCrackle < until) {
+      this.nextCrackle += -Math.log(1 - Math.random()) / rate;
+      const src = c.createBufferSource(); src.buffer = this.clickBuf; src.playbackRate.value = .8 + Math.random() * .6;
+      const hp = c.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 3000 + Math.random() * 3000;
+      const g = c.createGain(); g.gain.value = .07 * Math.pow(Math.random(), 3);
+      let node = src.connect(hp).connect(g);
+      if (c.createStereoPanner) { const p = c.createStereoPanner(); p.pan.value = Math.random() * 2 - 1; node = node.connect(p); }
+      node.connect(this.master); src.start(Math.max(this.nextCrackle, c.currentTime));
+    }
+  }
+
   update(dt, s) {
     if (!this.ctx || !this.on) return;
     const c = this.ctx, t = c.currentTime, d = s.depth;
+    const sv = Math.min((s.surge || 0) / .5, 1.5), near = Math.exp(-d / 14);
+    this.surgeG.gain.setTargetAtTime((.06 + .35 * sv) * (.3 + .7 * near), t, .15);
+    this.swishG.gain.setTargetAtTime(.03 * sv * sv * near, t, .15);
+    this.crackle(t + .25, 24 * sm(75, 10, d));
     this.ambF.frequency.setTargetAtTime(90 + 500 * Math.exp(-d / 40), t, .5);
     this.ambG.gain.setTargetAtTime(.35 + .4 * sm(0, 200, d), t, .5);
     this.washG.gain.setTargetAtTime(.09 * Math.exp(-d / 12), t, .5);

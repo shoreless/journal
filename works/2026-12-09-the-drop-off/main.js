@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { buildWorld, reefY, wallZ, floorY, shared, smoothstep, clamp, mix, LIP, FLOOR, P, DOOR, ROPE_END } from './world.js';
 import { buildLife, SCALE } from './life.js';
 import { Sound } from './sound.js';
+import { installWaterFog, WATER_GLSL, waterRadiance, sunAt, orbital, SUN_DIR } from './water.js';
 
 const params = new URLSearchParams(location.search);
 const $ = id => document.getElementById(id);
@@ -9,48 +10,40 @@ const canvas = $('view');
 let renderer;
 try { renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' }); }
 catch (e) { document.body.classList.add('no-gl'); throw e; }
-renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 1.75));
+// Resolution follows the frame rate: down when frames are slow, back up (never past a level that
+// was too slow) when there is room. Checked every two seconds.
+const res = { ratio: Math.min(devicePixelRatio || 1, 1.75), min: .55, ceil: Infinity, t: 0, frames: 0, good: 0 };
+res.max = res.ratio;
+renderer.setPixelRatio(res.ratio);
 renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.1;
 
-const WATER_GLSL = `vec3 waterColor(vec3 d, vec3 mid) {
-    float dd = max(-cameraPosition.y, 0.0);
-    return d.y > 0.0 ? mix(mid, mid * (1.4 + 2.2 * exp(-dd / 70.0)), pow(d.y, .7)) : mix(mid, mid * .18, pow(-d.y, .55));
-  }`;
-// Fog that is lighter looking up and darker looking down, matching the water behind it.
-THREE.ShaderChunk.fog_pars_vertex = '#ifdef USE_FOG\nvarying float vFogDepth; varying vec3 vFogDir;\n#endif';
-THREE.ShaderChunk.fog_vertex = '#ifdef USE_FOG\nvFogDepth = - mvPosition.z; vFogDir = transpose(mat3(viewMatrix)) * mvPosition.xyz;\n#endif';
-THREE.ShaderChunk.fog_pars_fragment = '#ifdef USE_FOG\nuniform vec3 fogColor; varying float vFogDepth; varying vec3 vFogDir;\n#ifdef FOG_EXP2\nuniform float fogDensity;\n#else\nuniform float fogNear; uniform float fogFar;\n#endif\n' + WATER_GLSL + '\n#endif';
-THREE.ShaderChunk.fog_fragment = `#ifdef USE_FOG
-  #ifdef FOG_EXP2
-    float fogFactor = 1.0 - exp(- fogDensity * fogDensity * vFogDepth * vFogDepth);
-  #else
-    float fogFactor = smoothstep(fogNear, fogFar, vFogDepth);
-  #endif
-  gl_FragColor.rgb = mix(gl_FragColor.rgb, waterColor(normalize(vFogDir), fogColor), fogFactor);   // three hands fogColor over already in sRGB
-#endif`;
+installWaterFog();
 const scene = new THREE.Scene();
-scene.fog = new THREE.FogExp2(0x2a8fae, .012);
+scene.fog = new THREE.FogExp2(0x000000, 1);   // its density is the water's brightness; see water.js
 const camera = new THREE.PerspectiveCamera(68, 1, .1, 700);
 camera.rotation.order = 'YXZ';
 scene.add(camera);
 
 // ---- light ----
-const hemi = new THREE.HemisphereLight(0x8fdcf0, 0x123040, 1.2); scene.add(hemi);
-const sun = new THREE.DirectionalLight(0xe8fbff, 2.4); sun.position.set(15, 100, -45);   // from over the open water, so the wall's face takes it scene.add(sun);
-const lamp = new THREE.SpotLight(0xfff0d8, 0, 60, .4, .55, 1.15);
+const hemi = new THREE.HemisphereLight(0xffffff, 0x000000, 1); scene.add(hemi);
+const sun = new THREE.DirectionalLight(0xffffff, 1); sun.position.copy(SUN_DIR).multiplyScalar(100); scene.add(sun);   // from over the open water, so the wall's face takes it
+const lamp = new THREE.SpotLight(0xffdcb0, 0, 60, .4, .55, 1.15);
 lamp.position.set(.32, -.28, 0); camera.add(lamp);
 const lampTarget = new THREE.Object3D(); lampTarget.position.set(.1, -.15, -6); camera.add(lampTarget); lamp.target = lampTarget;
 const doorLight = new THREE.PointLight(0xc6f0cf, 70, 110, 1.05); doorLight.position.set(0, P + 5, -10); scene.add(doorLight);
 const doorLight2 = new THREE.PointLight(0xc6f0cf, 25, 14, 1.2); doorLight2.position.set(0, P + 6, -4); scene.add(doorLight2);
 
-// ---- the water itself: brighter above, darker below, black eventually ----
+// ---- the water itself, in every direction ----
 const dome = new THREE.Mesh(new THREE.SphereGeometry(500, 32, 20), new THREE.ShaderMaterial({
   side: THREE.BackSide, depthWrite: false, fog: false,
-  uniforms: { uMid: { value: new THREE.Color() } },
+  uniforms: { uShade: { value: 1 } },
   vertexShader: `varying vec3 vD; void main(){ vD = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }`,
-  fragmentShader: `varying vec3 vD; uniform vec3 uMid;
+  fragmentShader: `varying vec3 vD; uniform float uShade;
     ${WATER_GLSL}
-    void main(){ gl_FragColor = vec4(waterColor(normalize(vD), uMid), 1.); }`
+    void main(){ gl_FragColor = vec4(grade(waterRadiance(normalize(vD), -cameraPosition.y) * uShade), 1.);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }`
 }));
 dome.renderOrder = -1; scene.add(dome);
 
@@ -67,27 +60,12 @@ const world = buildWorld(scene);
 const life = buildLife(scene);
 const sound = new Sound();
 
-// colours of the water by depth (sRGB), and how thick it is
-const SUN0 = new THREE.Color(0xe8fbff), SUN1 = new THREE.Color(0x2a6fb8), HEMI0 = new THREE.Color(0x8fdcf0), HEMI1 = new THREE.Color(0x1f5aa8);
-const STOPS = [[0, 0x3db6c9], [12, 0x2a95b4], [40, 0x13557f], [80, 0x072b48], [130, 0x03152a], [190, 0x010812], [250, 0x000306], [340, 0x000102]];
-const DENS = [[0, .0105], [40, .0135], [120, .019], [240, .023], [340, .02]];
-const STOPC = STOPS.map(([d, h]) => [d, new THREE.Color(h)]);
-function waterAt(d, out) {
-  for (let i = 1; i < STOPC.length; i++) if (d <= STOPC[i][0] || i === STOPC.length - 1) {
-    const [d0, c0] = STOPC[i - 1], [d1, c1] = STOPC[i];
-    return out.copy(c0).lerp(c1, clamp((d - d0) / (d1 - d0)));
-  }
-}
-function densAt(d) {
-  for (let i = 1; i < DENS.length; i++) if (d <= DENS[i][0] || i === DENS.length - 1) return mix(DENS[i - 1][1], DENS[i][1], clamp((d - DENS[i - 1][0]) / (DENS[i][0] - DENS[i - 1][0])));
-}
-
 // ---- you ----
 const pos = new THREE.Vector3(0, -6.5, 40), vel = new THREE.Vector3();
 let yaw = 0, pitch = -.12, state = 'intro', time = 0, endT = 0;
 let lampState = 'off', lampLevel = 0, lampDieT = 0;
 const at = params.get('at');
-const SPOTS = { reef: [0, -7, 30, -.2, 0], lip: [-20, -10, -22, -.55, -2.2], edge: [0, -9, 4, -.6, 0], over: [2, -24, -6, -.9, 0], wall: [3, -40, -14, -.1, 2.8], 60: [3, -60, -18, 0, 3.6], 150: [3, -150, -18, -.15, 2.7], up: [3, -80, -10, 1.2, 2.5],
+const SPOTS = { reef: [0, -7, 30, -.2, 0], snell: [0, -5, 30, 1.25, 0], lip: [-20, -10, -22, -.55, -2.2], edge: [0, -9, 4, -.6, 0], over: [2, -24, -6, -.9, 0], wall: [3, -40, -14, -.1, 2.8], 60: [3, -60, -18, 0, 3.6], 150: [3, -150, -18, -.15, 2.7], up: [3, -80, -10, 1.2, 2.5],
   230: [0, -230, -14, -.2, 3.4], 280: [2, -280, -22, -.7, 0], 262: [4, -262, -8, -.9, 3.0], temple: [0, -322, -60, .05, Math.PI], door: [0, -327, -20, 0, Math.PI], floor: [40, -335, -90, .1, 2.6] };
 if (at && SPOTS[at]) { const s = SPOTS[at]; pos.set(s[0], s[1], s[2]); pitch = s[3]; yaw = s[4]; }
 
@@ -197,7 +175,8 @@ function end() {
 }
 
 // ---- frame ----
-const fog = new THREE.Color(), tmpV = new THREE.Vector3(), lampPos = new THREE.Vector3();
+const rayTo = new THREE.Vector3(), rayRight = new THREE.Vector3(), rayN = new THREE.Vector3(), rayM = new THREE.Matrix4();
+const surge = new THREE.Vector3(), surge2 = new THREE.Vector3(), DEEP = new THREE.Color(.005, .007, .011), tmpV = new THREE.Vector3(), lampPos = new THREE.Vector3();
 let breathT = 3, last = performance.now();
 const depthEl = $('depth'), fade = $('fade'), vignette = $('vignette');
 function resize() {
@@ -208,8 +187,21 @@ function resize() {
 }
 addEventListener('resize', resize); resize();
 
+function adapt(real) {
+  res.t += real; res.frames++;
+  if (res.t < 2) return;
+  const fps = res.frames / res.t; res.t = 0; res.frames = 0;
+  if (time < 4 || document.hidden || params.has('still')) return;
+  let next = res.ratio;
+  if (fps < 40 && res.ratio > res.min) { res.ceil = res.ratio; next = Math.max(res.min, res.ratio * .82); res.good = 0; }
+  else if (fps > 57 && ++res.good >= 3) { next = Math.min(res.max, res.ratio * 1.12); res.good = 0; if (next >= res.ceil) next = res.ratio; }
+  else if (fps <= 57) res.good = 0;
+  if (next !== res.ratio) { res.ratio = next; renderer.setPixelRatio(next); resize(); }
+}
+
 function frame(now) {
-  const dt = Math.min(.05, (now - last) / 1000); last = now; time += dt;
+  const real = (now - last) / 1000, dt = Math.min(.05, real); last = now; time += dt;
+  adapt(real);
   shared.uTime.value = time;
   const depth = -pos.y;
 
@@ -237,28 +229,31 @@ function frame(now) {
     const lookIn = Math.atan2(-(DOOR.x - pos.x), -(DOOR.z + 6 - pos.z));
     yaw += (lookIn - yaw) * dt; pitch += (-.02 - pitch) * dt;
   }
-  const sway = Math.sin(time * 1.1) * .06;
-  camera.position.set(pos.x, pos.y + sway, pos.z);
+  // the swell carries you, near the top; deep down nothing moves you at all
+  orbital(pos.x, pos.y, pos.z, time, surge);
+  const breath = Math.sin(time * 1.1) * .04;
+  camera.position.set(pos.x + surge.x, pos.y + surge.y + breath, pos.z + surge.z);
+  orbital(pos.x, pos.y, pos.z, time + .1, surge2); const surgeSpeed = surge2.distanceTo(surge) / .1;
   camera.rotation.set(pitch + Math.sin(time * .7) * .008, yaw, Math.sin(time * .5) * .012);
   camera.updateMatrixWorld();
   camera.getWorldDirection(fwd);
 
   // the water at this depth
-  waterAt(depth, fog);
-  const shade = 1 - life.overhead * .35;
-  scene.fog.color.copy(fog).multiplyScalar(shade); scene.fog.density = densAt(depth);
-  const du = dome.material.uniforms;
-  du.uMid.value.copy(scene.fog.color).convertLinearToSRGB();
+  const shade = 1 - life.overhead * .5;
+  scene.fog.density = shade; dome.material.uniforms.uShade.value = shade;
   dome.position.copy(camera.position);
-  const sunK = Math.exp(-depth / 30) * shade, sunL = Math.exp(-Math.max(0, depth - 8) / 40) * shade;
-  const blue = smoothstep(4, 45, depth);            // the reds go first, then everything but blue
-  sun.color.copy(SUN0).lerp(SUN1, blue); hemi.color.copy(HEMI0).lerp(HEMI1, blue);
-  sun.intensity = 2.4 * sunL; hemi.intensity = (1.4 + .9 * smoothstep(5, 30, depth)) * Math.exp(-Math.max(0, depth - 8) / 55) * shade + .012 * Math.exp(-depth / 200);
-  world.surface.uniforms.uVis.value = Math.exp(-depth / 18); world.surface.uniforms.uCam.value.copy(pos);
+  // daylight at this depth, and the light of the water around you
+  sunAt(depth, sun.color).multiplyScalar(shade);
+  waterRadiance(0, 1, 0, depth, hemi.color).multiplyScalar(3.2 * shade).add(DEEP);
+  waterRadiance(0, -1, 0, depth, hemi.groundColor).multiplyScalar(3.2 * shade).add(DEEP);
+  const sunK = Math.exp(-depth / 30) * shade;
+  world.surface.uniforms.uShade.value = shade;
   for (const r of world.rays) {
-    r.rotation.set(0, Math.atan2(pos.x - r.position.x, pos.z - r.position.z), .12);
+    // every shaft runs along the sunlight, so they all lean the same way, turned to face you
+    rayTo.subVectors(camera.position, r.position); rayRight.crossVectors(SUN_DIR, rayTo).normalize(); rayN.crossVectors(rayRight, SUN_DIR);
+    r.quaternion.setFromRotationMatrix(rayM.makeBasis(rayRight, SUN_DIR, rayN));
     const near = smoothstep(2, 14, Math.hypot(pos.x - r.position.x, pos.z - r.position.z));
-    r.material.opacity = r.userData.base * (.6 + .4 * Math.sin(time * r.userData.sp + r.userData.ph)) * sunK * 3 * near;
+    r.material.opacity = r.userData.base * (.6 + .4 * Math.sin(time * r.userData.sp + r.userData.ph)) * sunK * 3 * near * Math.exp(-rayTo.length() * .025);
   }
 
   // the lamp
@@ -273,7 +268,7 @@ function frame(now) {
     if (lampDieT > 3.8) { lampState = 'dead'; syncButtons(); if (state === 'dive') say('dead', 'The lamp has gone. There is a light below me that is not mine.'); }
   }
   lampLevel = lampState === 'dying' ? lt : lampLevel + (lt - lampLevel) * Math.min(1, dt * 12);
-  lamp.intensity = 95 * lampLevel;
+  lamp.intensity = 170 * lampLevel;
   lamp.getWorldPosition(lampPos);
   const dark = smoothstep(15, 90, depth);
   haze.material.uniforms.uI.value = lampLevel * dark * .09;
@@ -286,7 +281,7 @@ function frame(now) {
   const nearDoor = smoothstep(90, 12, dDoor);
   world.halo.material.opacity = smoothstep(150, 230, depth) * clamp(1.3 - dDoor / 160) * (.8 + .2 * Math.sin(time * .9)) * mix(1, .35, smoothstep(30, 8, dDoor));
 
-  life.update(time, dt, camera.position, fwd, { amb: .05 + .5 * Math.exp(-depth / 30), lamp: lampLevel, lampPos, ended: state === 'end' });
+  life.update(time, dt, camera.position, fwd, { amb: .05 + .5 * Math.exp(-depth / 30), shade, lamp: lampLevel, lampPos, ended: state === 'end' });
 
   // breath, and bubbles
   breathT -= dt;
@@ -296,7 +291,7 @@ function frame(now) {
     sound.breathe(fast);
     setTimeout(() => life.breathe(camera.position, fwd), fast ? 1000 : 1500);
   }
-  sound.update(dt, { depth, nearDoor, lampDead: lampState === 'dead', ended: state === 'end' });
+  sound.update(dt, { depth, surge: surgeSpeed, nearDoor, lampDead: lampState === 'dead', ended: state === 'end' });
 
   // what gets said
   if (state === 'dive') {

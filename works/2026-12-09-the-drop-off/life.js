@@ -1,6 +1,7 @@
 // Things that move: fish on the reef, snow falling through the dark, and the things further out.
 import * as THREE from 'three';
-import { reefY, wallZ, rnd, smoothstep, clamp, DOOR, FLOOR } from './world.js';
+import { reefY, wallZ, rnd, smoothstep, clamp, FLOOR } from './world.js';
+import { WATER_GLSL, SWELL_GLSL, orbital } from './water.js';
 
 const R = (a, b) => a + (b - a) * rnd();
 
@@ -55,24 +56,37 @@ export function buildLife(scene) {
   const snowGeo = new THREE.BufferGeometry(), sp = new Float32Array(NS * 3);
   for (let i = 0; i < NS * 3; i++) sp[i] = rnd() * S;
   snowGeo.setAttribute('position', new THREE.BufferAttribute(sp, 3));
+  // Each speck is lit by the daylight that reaches its own depth, scattered mostly forwards (so
+  // specks glint when you look towards the light), and by the lamp; then dimmed by the water
+  // between it and you. One too small to draw is drawn at 1.5 px with its light spread over that,
+  // so it dims with distance instead of flickering.
   const snowMat = new THREE.ShaderMaterial({
-    uniforms: { uCam: { value: new THREE.Vector3() }, uTime: { value: 0 }, uScale: SCALE, uAmb: { value: .3 }, uLamp: { value: 0 },
-      uLampPos: { value: new THREE.Vector3() }, uLampDir: { value: new THREE.Vector3(0, 0, -1) }, uCol: { value: new THREE.Color(1, 1, 1) } },
+    uniforms: { uCam: { value: new THREE.Vector3() }, uTime: { value: 0 }, uScale: SCALE, uLamp: { value: 0 }, uShade: { value: 1 },
+      uLampPos: { value: new THREE.Vector3() }, uLampDir: { value: new THREE.Vector3(0, 0, -1) }, uDrift: { value: new THREE.Vector3() } },
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-    vertexShader: `uniform vec3 uCam, uLampPos, uLampDir; uniform float uTime, uScale, uAmb, uLamp; varying float vB;
+    vertexShader: `uniform vec3 uCam, uLampPos, uLampDir, uDrift; uniform float uTime, uScale, uLamp, uShade; varying vec3 vC;
+      ${WATER_GLSL}
+      ${SWELL_GLSL}
       void main(){
-        vec3 p = position; p.y -= uTime * .12;
-        p += vec3(sin(uTime*.3 + position.y), 0.0, cos(uTime*.27 + position.x)) * .4;
-        vec3 rel = mod(p - uCam, ${S.toFixed(1)}) - ${(S / 2).toFixed(1)};
+        vec3 rel = mod(position + uDrift - uCam, ${S.toFixed(1)}) - ${(S / 2).toFixed(1)};
         vec3 wp = uCam + rel;
+        float box = max(max(abs(rel.x), abs(rel.y)), abs(rel.z)) / ${(S / 2).toFixed(1)};
+        wp += orbital(wp, uTime);
         vec4 mv = viewMatrix * vec4(wp, 1.); gl_Position = projectionMatrix * mv;
-        float d = length(rel);
-        gl_PointSize = max(.06 * uScale / max(-mv.z, .1), 1.0);
+        vec3 v = wp - cameraPosition; float d = length(v); v /= max(d, 1e-4);
+        float px = (.035 + .035 * fract(position.x * 7.13)) * uScale / max(-mv.z, .1);
+        float shown = max(px, 1.5);
+        gl_PointSize = shown;
+        float coverage = (px / shown) * (px / shown);
+        float mu = dot(v, SUN_DIR);
+        vec3 sun = sunAt(wp.y) * (.6 * hgPhase(mu, .8) + .4 / 12.566) * 2.4 * uShade;
         vec3 L = wp - uLampPos; float ld = length(L);
         float cone = smoothstep(.86, .97, dot(L / ld, uLampDir));
-        vB = (uAmb + uLamp * cone * exp(-ld * .07) * 2.2) * smoothstep(${(S / 2).toFixed(1)}, ${(S * .3).toFixed(1)}, d) * smoothstep(.2, 1.2, d);
+        vec3 lamp = vec3(1.0, .94, .84) * uLamp * cone * 7.0 * exp(-EXT * ld) / (1.0 + ld * ld * .05);
+        float fade = (1.0 - smoothstep(.75, 1.0, box)) * smoothstep(.3, 1.0, d);
+        vC = (sun + lamp) * coverage * exp(-EXT * d) * fade * WB;
       }`,
-    fragmentShader: `uniform vec3 uCol; varying float vB; void main(){ float r = length(gl_PointCoord - .5) * 2.0; if (r > 1.0) discard; gl_FragColor = vec4(uCol * vB * (1.0 - r*r), 1.0); }`
+    fragmentShader: `varying vec3 vC; void main(){ float r = length(gl_PointCoord - .5) * 2.0; if (r > 1.0) discard; gl_FragColor = vec4(vC * (1.0 - r*r), 1.0); }`
   });
   const snow = new THREE.Points(snowGeo, snowMat); snow.frustumCulled = false; scene.add(snow);
 
@@ -115,7 +129,7 @@ export function buildLife(scene) {
   }
 
   // ------------------------------------------------------------------
-  const v = new THREE.Vector3(), q = new THREE.Quaternion();
+  const v = new THREE.Vector3(), sw = new THREE.Vector3();
   life.update = (t, dt, cam, dir, ctx) => {
     const depth = -cam.y;
 
@@ -126,7 +140,8 @@ export function buildLife(scene) {
         f.th += f.sp * dt * (1.5 / Math.max(1.5, (f.rx + f.rz) * .25));
         const x = f.cx + Math.cos(f.th) * f.rx, z = f.cz + Math.sin(f.th) * f.rz, y = f.cy + Math.sin(t * .7 + f.ph) * .3;
         const dx = -Math.sin(f.th) * f.rx * Math.sign(f.sp), dz = Math.cos(f.th) * f.rz * Math.sign(f.sp);
-        dummy.position.set(x, y, z); dummy.rotation.set(0, Math.atan2(dx, dz) + Math.sin(t * 11 + f.ph) * .18, 0);
+        orbital(x, y, z, t, sw);
+        dummy.position.set(x + sw.x, y + sw.y, z + sw.z); dummy.rotation.set(0, Math.atan2(dx, dz) + Math.sin(t * 11 + f.ph) * .18, 0);
         dummy.scale.setScalar(f.s); dummy.updateMatrix(); fishMesh.setMatrixAt(i, dummy.matrix);
       });
       fishMesh.instanceMatrix.needsUpdate = true;
@@ -134,7 +149,8 @@ export function buildLife(scene) {
 
     // snow
     const su = snowMat.uniforms;
-    su.uCam.value.copy(cam); su.uTime.value = t; su.uAmb.value = ctx.amb; su.uLamp.value = ctx.lamp;
+    su.uCam.value.copy(cam); su.uTime.value = t; su.uLamp.value = ctx.lamp; su.uShade.value = ctx.shade;
+    su.uDrift.value.x += .14 * dt; su.uDrift.value.z += .05 * dt; su.uDrift.value.y -= .05 * dt;      // the current, and a slow sinking
     su.uLampPos.value.copy(ctx.lampPos); su.uLampDir.value.copy(dir);
 
     // bubbles
@@ -146,7 +162,7 @@ export function buildLife(scene) {
     bp.needsUpdate = bb.needsUpdate = true;
 
     // the shadow overhead, once, between 60 and 110 m
-    if (!sh && depth > 62 && depth < 110 && !ctx.ended) { sh = { x: cam.x - 150, y: cam.y + 36, z: Math.min(cam.z - 22, -24) }; shadow.visible = true; }
+    if (!sh && depth > 62 && depth < 110 && !ctx.ended) { sh = { x: cam.x - 150, y: cam.y + 26, z: Math.min(cam.z - 16, -18) }; shadow.visible = true; }
     life.overhead = 0;
     if (sh) {
       sh.x += dt * 8; shadow.position.set(sh.x, sh.y + Math.sin(sh.x * .03) * 2, sh.z);

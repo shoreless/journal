@@ -14,6 +14,7 @@ You start on a sunlit reef. Swim to the edge and over, and you start to sink. Dr
 hold to swim, F for the lamp. Sound is bottom right, and it's better with it on. It ends when
 you get to the bottom and go in.
 
-This is a first version, made without asking you anything more. What I took from each source,
+The first version was made without asking you anything more. In the second, the water was
+reworked after mrdoob's [Kelp](https://mrdoob.github.io/codevember-2026/17/). What I took from each source,
 what I decided for you, and what I couldn't test are in the
 [README]({{ '/works/2026-12-09-the-drop-off/README.md' | relative_url }}).
